@@ -38,22 +38,42 @@ async def test_deduplicates_pending_and_retries_until_success() -> None:
     await queue.stop()
 
 
-async def test_live_failure_waits_ten_seconds_before_first_retry() -> None:
-    waiting, release, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+async def test_delayed_job_retries_with_capped_backoff_without_blocking_ready_jobs() -> None:
+    delays: asyncio.Queue[float] = asyncio.Queue()
+    release = asyncio.Semaphore(0)
+    delayed_done, ready_done = asyncio.Event(), asyncio.Event()
+    delayed_job = RetryJob(RecoveryKind.COMPLETE_CANCELLATION, "user", uuid4())
+    failures_left = 4
 
     async def execute(job: RetryJob) -> None:
-        done.set()
+        nonlocal failures_left
+        if job != delayed_job:
+            ready_done.set()
+        elif failures_left:
+            failures_left -= 1
+            raise UpstreamError("Loyalty", "down")
+        else:
+            delayed_done.set()
 
     async def sleep(delay: float) -> None:
-        assert delay == 10
-        waiting.set()
-        await release.wait()
+        delays.put_nowait(delay)
+        await release.acquire()
 
     queue = RetryQueue(execute, sleep=sleep)
-    await queue.enqueue(RetryJob(RecoveryKind.COMPLETE_CANCELLATION, "user", uuid4()), delay=True)
+    await queue.enqueue(delayed_job, delay=True)
     queue.start()
-    await asyncio.wait_for(waiting.wait(), 1)
-    assert not done.is_set()
-    release.set()
-    await asyncio.wait_for(done.wait(), 1)
-    await queue.stop()
+    try:
+        assert await asyncio.wait_for(delays.get(), 1) == 10
+        assert failures_left == 4
+        await queue.enqueue(RetryJob(RecoveryKind.CANCEL_PAYMENT, "user", uuid4()))
+        await asyncio.wait_for(ready_done.wait(), 1)
+
+        for expected_delay in (20, 40, 60, 60):
+            release.release()
+            assert await asyncio.wait_for(delays.get(), 1) == expected_delay
+        release.release()
+        await asyncio.wait_for(delayed_done.wait(), 1)
+        await queue.queue.join()
+        assert not queue.pending
+    finally:
+        await queue.stop()

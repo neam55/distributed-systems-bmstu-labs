@@ -1,5 +1,6 @@
 """Сценарии оркестрации Gateway."""
 
+import asyncio
 from datetime import date
 from uuid import UUID, uuid4
 
@@ -175,6 +176,44 @@ async def test_cancel_retry_after_lost_loyalty_response_does_not_decrement_twice
     await service.cancel(booked.reservation_uid, TEST_USER)
 
     assert loyalty.reservation_count == 25
+
+
+async def test_cancel_retries_loyalty_even_if_reservation_service_goes_down(
+    service: BookingService,
+    reservations: FakeReservationServiceClient,
+    loyalty: FakeLoyaltyServiceClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    booked = await service.book(TEST_USER, REQUEST)
+    original = loyalty.change_count
+    recovered = asyncio.Event()
+    initial_delay = asyncio.Semaphore(1)
+
+    async def unavailable(*args: object, **kwargs: object) -> None:
+        raise UpstreamError("Service", "temporarily unavailable")
+
+    async def change_count(username: str, delta: int, operation_uid: UUID | None = None) -> None:
+        await original(username, delta, operation_uid)
+        recovered.set()
+
+    async def skip_initial_delay(_: float) -> None:
+        await initial_delay.acquire()
+
+    monkeypatch.setattr(loyalty, "change_count", unavailable)
+    await service.cancel(booked.reservation_uid, TEST_USER)
+    assert reservations.reservations[booked.reservation_uid].status == "CANCELED"
+    assert loyalty.reservation_count == 26
+
+    monkeypatch.setattr(reservations, "cancel_reservation", unavailable)
+    monkeypatch.setattr(loyalty, "change_count", change_count)
+    monkeypatch.setattr(service.recovery, "sleep", skip_initial_delay)
+    service.recovery.start()
+    try:
+        await asyncio.wait_for(recovered.wait(), 1)
+        assert loyalty.reservation_count == 25
+        assert not service.recovery.pending
+    finally:
+        await service.recovery.stop()
 
 
 async def test_reservation_list_joins_payment_data(service: BookingService) -> None:

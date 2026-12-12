@@ -158,16 +158,16 @@ class BookingService:
         if reservation is None:
             raise NotFoundError(f"Reservation with uid {reservation_uid} not found")
         await self._payments.cancel(reservation.payment_uid)
-        job = RetryJob(
-            RecoveryKind.COMPLETE_CANCELLATION,
-            username,
-            reservation_uid,
-            reservation_uid=reservation_uid,
-        )
         try:
             await self._reservations.cancel_reservation(reservation_uid, username)
         except UpstreamError as exc:
             if exc.retryable:
+                job = RetryJob(
+                    RecoveryKind.COMPLETE_CANCELLATION,
+                    username,
+                    reservation_uid,
+                    reservation_uid=reservation_uid,
+                )
                 await self.recovery.enqueue(job, delay=True)
             raise
         try:
@@ -175,6 +175,7 @@ class BookingService:
         except UpstreamError as exc:
             if not exc.retryable:
                 raise
+            job = RetryJob(RecoveryKind.DECREMENT_LOYALTY, username, reservation_uid)
             await self.recovery.enqueue(job, delay=True)
 
     @staticmethod

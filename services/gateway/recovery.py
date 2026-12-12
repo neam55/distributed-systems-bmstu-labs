@@ -25,9 +25,11 @@ class RecoveryHandler:
             await self.reservations.compensate(job.reservation_uid, job.username)
         elif job.kind == RecoveryKind.REVERSE_BOOKING_LOYALTY:
             await self.loyalty.reverse_increment(job.username, job.operation_uid)
+        elif job.kind == RecoveryKind.DECREMENT_LOYALTY:
+            await self.loyalty.change_count(job.username, -1, operation_uid=job.operation_uid)
         else:
             assert job.reservation_uid is not None
             reservation = await self.reservations.cancel_reservation(job.reservation_uid, job.username)
             if reservation is None:
                 raise NotFoundError("Reservation disappeared during cancellation recovery")
-            await self.loyalty.change_count(job.username, -1, operation_uid=job.reservation_uid)
+            await self.loyalty.change_count(job.username, -1, operation_uid=job.operation_uid)
