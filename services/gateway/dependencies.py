@@ -23,7 +23,15 @@ _settings = get_settings()
 
 
 def _breaker(name: str) -> CircuitBreaker:
-    return CircuitBreaker(name, _settings.cb_failure_threshold, _settings.cb_recovery_timeout)
+    return CircuitBreaker(
+        name,
+        window_size=_settings.cb_window_size,
+        minimum_calls=_settings.cb_minimum_calls,
+        failure_rate=_settings.cb_failure_rate,
+        slow_call_duration=_settings.cb_slow_call_duration,
+        slow_call_rate=_settings.cb_slow_call_rate,
+        recovery_timeout=_settings.cb_recovery_timeout,
+    )
 
 
 def get_reservation_client(request: Request) -> ReservationServiceClient:
