@@ -192,11 +192,15 @@ jobs:
             helm repo add traefik https://traefik.github.io/charts
             helm pull traefik/traefik --version 43.4.0
             echo '5a76c662e184b27149eb920fdefe45a1cc32f8bd564fbaa5b861f5112daa9233  traefik-43.4.0.tgz' | sha256sum -c
-            helm upgrade --install traefik ./traefik-43.4.0.tgz -n ingress --create-namespace --skip-crds -f deploy/values/traefik-yc.yaml
+            flags=()
+            if [[ -n "$BASE_URL" ]]; then flags+=(--set service.type=NodePort); fi
+            helm upgrade --install traefik ./traefik-43.4.0.tgz -n ingress --create-namespace --skip-crds -f deploy/values/traefik-yc.yaml "${flags[@]}"
             kubectl -n ingress rollout status deployment/traefik --timeout=240s
-            kubectl -n ingress wait svc/traefik --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' --timeout=240s || { kubectl -n ingress describe svc traefik; exit 1; }
-            ip=$(kubectl -n ingress get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
-            echo "BASE_URL=http://$ip" | tee -a "$GITHUB_ENV"
+            if [[ -z "$BASE_URL" ]]; then
+              kubectl -n ingress wait svc/traefik --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' --timeout=240s || { kubectl -n ingress describe svc traefik; exit 1; }
+              ip=$(kubectl -n ingress get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+              echo "BASE_URL=http://$ip" | tee -a "$GITHUB_ENV"
+            fi
             export LIMITED=$(kubectl -n lab04 create token lab04-deployer --duration=1h)
             : "${LIMITED:?}"
             echo "::add-mask::$LIMITED"
@@ -221,6 +225,12 @@ jobs:
           done
       - name: Deploy PostgreSQL and four services
         run: bash scripts/deploy-lab04.sh deploy
+      - name: Record deployment state
+        if: always() && env.KUBECONFIG != ''
+        run: |
+          kubectl --request-timeout=10s -n lab04 get deploy,sts,pods,pvc,svc,ingress
+          helm list -n lab04
+          kubectl -n lab04 get events --field-selector type=Warning | tail -20
       - name: Verify the public Gateway
         run: curl --fail --silent --show-error --max-time 5 --retry 20 --retry-all-errors --retry-delay 3 "${BASE_URL%/}/manage/health"
       - name: Run v2 acceptance from autograding.json
