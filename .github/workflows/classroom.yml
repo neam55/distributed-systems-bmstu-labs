@@ -19,6 +19,20 @@ env:
   DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || 'local' }}
 
 jobs:
+  connectivity:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/lab_04' && vars.LAB04_CHECK_API == 'true'
+    runs-on: ubuntu-latest
+    environment: lab04
+    timeout-minutes: 2
+    steps:
+      - name: Verify the Kubernetes TLS endpoint without credentials
+        env:
+          SERVER: ${{ secrets.KUBE_SERVER }}
+          CA: ${{ secrets.KUBE_CA_B64 }}
+        run: |
+          echo "$CA" | base64 -d > "$RUNNER_TEMP/ca.pem"
+          curl --cacert "$RUNNER_TEMP/ca.pem" -sS -o /dev/null -w 'API HTTP %{http_code}\n' --max-time 12 "$SERVER/version"
+
   test:
     name: Autograding
     runs-on: ubuntu-latest
