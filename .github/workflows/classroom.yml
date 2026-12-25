@@ -177,14 +177,18 @@ jobs:
           umask 077
           config=$(mktemp "$RUNNER_TEMP/lab04-kubeconfig.XXXXXX")
           echo "KUBECONFIG=$config" >> "$GITHUB_ENV"
+          env -u KUBE_TOKEN python3 scripts/kube-connect.py > "$RUNNER_TEMP/kube-connect.log" 2>&1 &
+          echo "CONNECT_PID=$!" >> "$GITHUB_ENV"
+          export API_HOST=$(python3 -c 'import os, urllib.parse; print(urllib.parse.urlsplit(os.environ["KUBE_SERVER"]).hostname)')
           jq -n '{apiVersion:"v1",kind:"Config",
-            clusters:[{name:"lab04",cluster:{server:env.KUBE_SERVER,"certificate-authority-data":env.KUBE_CA_B64}}],
+            clusters:[{name:"lab04",cluster:{server:"https://127.0.0.1:16443","tls-server-name":env.API_HOST,"certificate-authority-data":env.KUBE_CA_B64}}],
             users:[{name:"deployer",user:{token:env.KUBE_TOKEN}}],
             contexts:[{name:"lab04",context:{cluster:"lab04",user:"deployer",namespace:"lab04"}}],
             "current-context":"lab04"}' > "$config"
           export KUBECONFIG="$config"
           if [[ "$BOOTSTRAP" == true ]]; then
             unset KUBE_TOKEN
+            kubectl --request-timeout=12s get --raw=/version
             kubectl get nodes
             kubectl get sc
             kubectl create namespace lab04 --dry-run=client -o yaml | kubectl apply -f -
@@ -237,4 +241,6 @@ jobs:
         run: node scripts/run-autograding.cjs
       - name: Remove temporary kubeconfig
         if: always() && env.KUBECONFIG != ''
-        run: rm -f -- "$KUBECONFIG"
+        run: |
+          if [[ -n "${CONNECT_PID:-}" ]]; then kill "$CONNECT_PID" || true; fi
+          rm -f -- "$KUBECONFIG"
