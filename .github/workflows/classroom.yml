@@ -193,7 +193,7 @@ jobs:
             helm pull traefik/traefik --version 43.4.0
             echo '5a76c662e184b27149eb920fdefe45a1cc32f8bd564fbaa5b861f5112daa9233  traefik-43.4.0.tgz' | sha256sum -c
             flags=()
-            if [[ -n "$BASE_URL" ]]; then flags+=(--set service.type=NodePort); fi
+            if [[ -n "$BASE_URL" ]]; then flags+=(--set service.spec.type=NodePort); fi
             helm upgrade --install traefik ./traefik-43.4.0.tgz -n ingress --create-namespace --skip-crds -f deploy/values/traefik-yc.yaml "${flags[@]}"
             kubectl -n ingress rollout status deployment/traefik --timeout=240s
             if [[ -z "$BASE_URL" ]]; then
