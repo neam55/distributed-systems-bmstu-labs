@@ -23,5 +23,9 @@ CREATE TABLE loyalty_operation
 INSERT INTO loyalty (username, reservation_count, status, discount)
 VALUES ('Test Max', 25, 'GOLD', 10);
 
-GRANT ALL ON ALL TABLES IN SCHEMA public TO program;
-GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO program;
+\if :{?app_role}
+\else
+\set app_role program
+\endif
+GRANT ALL ON ALL TABLES IN SCHEMA public TO :"app_role";
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO :"app_role";

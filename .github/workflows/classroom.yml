@@ -1,109 +1,194 @@
-name: GitHub Classroom Workflow
+name: Lab 4 - Hotels Booking System
 
 on:
   push:
-    branches: [main, 'lab*']
+    branches: [lab_04, main, master]
   pull_request:
-    branches: [main, 'lab*']
+    branches: [lab_04, main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  HELM_VERSION: v4.2.4
+  VARIANT: v2
+  DEPLOYMENT_NAME: loyalty-service
+  NAMESPACE: lab04
+  IMAGE_TAG: ${{ github.sha }}
+  DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || 'local' }}
 
 jobs:
   test:
-    name: Lint and Unit Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: requirements-dev.txt
-
-      - name: Install dependencies
-        run: pip install -r requirements-dev.txt
-
-      - name: Lint (ruff)
-        run: ruff check .
-
-      - name: Type check (mypy)
-        run: mypy libs services
-
-      - name: Unit tests (pytest)
-        run: pytest -v
-
-  integration:
     name: Autograding
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    timeout-minutes: 15
-    needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: lab04
+      POSTGRES_IMAGE: postgres:16
+      BASE_URL: http://127.0.0.1:18404
+      INGRESS_CLASS: traefik
+      PUBLISH_IMAGES: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/lab_04' && vars.LAB04_DEPLOY_ENABLED == 'true' }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           persist-credentials: false
-
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Build images
-        timeout-minutes: 10
-        run: docker compose build
-
-      - name: Run containers
-        timeout-minutes: 5
-        run: |
-          docker compose up -d
-          # Бит выполнения может потеряться при checkout'е на Windows.
-          chmod +x ./scripts/*.sh
-          ./scripts/wait-script.sh
-        env:
-          WAIT_PORTS: 8080,8070,8060,8050
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install Newman
-        run: npm install --global newman@6.2.1
-
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
-
-      - name: Install integration test dependencies
-        run: pip install -r requirements-dev.txt
-
-      - name: PostgreSQL concurrency and compensation tests
-        run: pytest tests/integration -v
-        env:
-          INTEGRATION_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
-
-      - name: Run API Tests from autograding.json
-        uses: education/autograding@v1
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check libs services tests
+      - run: mypy libs services
+      - uses: azure/setup-helm@v4
         with:
-          token: ${{ github.event_name == 'push' && github.token || '' }}
-
-      - name: Loyalty stop/start acceptance scenario
-        run: bash scripts/test-script.sh
+          version: ${{ env.HELM_VERSION }}
+      - run: bash scripts/deploy-lab04.sh check
+      - name: Build four service images and start PostgreSQL
+        run: docker compose up --build -d --wait --wait-timeout 180
+      - run: pytest -ra
         env:
-          VARIANT: v2
-          SERVICE_NAME: loyalty-service
-          PORT_NUMBER: 8050
-
-      - name: Payment and Reservation fault tolerance
-        run: bash scripts/check-fault-tolerance.sh
-
-      - name: Show container logs
-        if: failure()
-        continue-on-error: true
-        run: docker compose logs --tail 200
-
-      - name: Stop containers
-        if: always()
-        continue-on-error: true
+          INTEGRATION_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/postgres
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --global newman@6.2.3
+      - name: Test concurrent cancellation, Payment and Reservation outages
+        env:
+          BASE_URL: http://127.0.0.1:8080
+        run: |
+          node scripts/check-regressions.cjs
+          bash scripts/check-fault-tolerance.sh
+      - if: failure()
+        run: docker compose logs --tail 100
+      - if: always()
         run: docker compose down -v
+      - name: Install k3d
+        run: |
+          curl -fsSL --retry 3 https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64 -o "$RUNNER_TEMP/k3d"
+          echo "dbaa79a76ace7f4ca230a1ff41dc7d8a5036a8ad0309e9c54f9bf3836dbe853e  $RUNNER_TEMP/k3d" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/k3d"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Create local Kubernetes and import the tested images
+        run: |
+          k3d cluster create lab04-check -p "127.0.0.1:18404:80@loadbalancer" --timeout 4m
+          images=()
+          for service in gateway reservation-service payment-service loyalty-service; do
+            tag="docker.io/$DOCKERHUB_USERNAME/rsoi-lab04-$service:$IMAGE_TAG"
+            docker tag "lab04-$service" "$tag"
+            images+=("$tag")
+          done
+          docker save --platform linux/amd64 "$POSTGRES_IMAGE" "${images[@]}" |
+            docker exec -i k3d-lab04-check-server-0 ctr images import --platform linux/amd64 -
+          kubectl create namespace lab04
+          pwsh -File scripts/bootstrap-lab04.ps1 -Context k3d-lab04-check
+      - run: bash scripts/deploy-lab04.sh deploy
+      - name: Check out education/autograding@v1
+        uses: actions/checkout@v4
+        with:
+          repository: education/autograding
+          ref: 8a95faf71250cf7b1a6879a63cbe82ffb0aac7f4
+          path: .runtime/grader
+          persist-credentials: false
+      - name: Run v2 through Ingress and verify Classroom result
+        run: node scripts/run-autograding.cjs
+      - if: failure()
+        run: kubectl -n lab04 get pods,svc,ingress,pvc
+      - name: Save tested images for the protected lab04 job
+        if: env.PUBLISH_IMAGES == 'true'
+        run: |
+          images=()
+          for service in gateway reservation-service payment-service loyalty-service; do
+            images+=("docker.io/$DOCKERHUB_USERNAME/rsoi-lab04-$service:$IMAGE_TAG")
+          done
+          docker save --platform linux/amd64 "${images[@]}" -o "$RUNNER_TEMP/lab04-images.tar"
+      - uses: actions/upload-artifact@v4
+        if: env.PUBLISH_IMAGES == 'true'
+        with:
+          name: lab04-images
+          path: ${{ runner.temp }}/lab04-images.tar
+          retention-days: 1
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/lab_04' && vars.LAB04_DEPLOY_ENABLED == 'true'
+    needs: test
+    runs-on: ${{ vars.LAB04_DEPLOY_RUNNER || 'ubuntu-latest' }}
+    environment: lab04
+    concurrency:
+      group: lab04-deploy
+      cancel-in-progress: false
+    timeout-minutes: 40
+    env:
+      BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
+      INGRESS_CLASS: ${{ vars.LAB04_INGRESS_CLASS || 'nginx' }}
+      IMAGE_PULL_SECRET: ${{ vars.LAB04_IMAGE_PULL_SECRET }}
+      POSTGRES_STORAGE_CLASS: ${{ vars.LAB04_STORAGE_CLASS }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Check cluster settings
+        env:
+          KUBECTL_VERSION: ${{ vars.LAB04_KUBECTL_VERSION }}
+        run: |
+          : "${KUBECTL_VERSION:?Set LAB04_KUBECTL_VERSION to match the cluster}"
+          : "${BASE_URL:?Set PUBLIC_BASE_URL to the external Gateway URL}"
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: ${{ vars.LAB04_KUBECTL_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --global newman@6.2.3
+      - name: Check out education/autograding@v1
+        uses: actions/checkout@v4
+        with:
+          repository: education/autograding
+          ref: 8a95faf71250cf7b1a6879a63cbe82ffb0aac7f4
+          path: .runtime/grader
+          persist-credentials: false
+      - name: Configure Kubernetes access
+        env:
+          KUBE_SERVER: ${{ secrets.KUBE_SERVER }}
+          KUBE_CA_B64: ${{ secrets.KUBE_CA_B64 }}
+          KUBE_TOKEN: ${{ secrets.KUBE_TOKEN }}
+        run: |
+          : "${KUBE_SERVER:?Set KUBE_SERVER in the lab04 environment}"
+          : "${KUBE_CA_B64:?Set KUBE_CA_B64 in the lab04 environment}"
+          : "${KUBE_TOKEN:?Set KUBE_TOKEN in the lab04 environment}"
+          umask 077
+          config=$(mktemp "$RUNNER_TEMP/lab04-kubeconfig.XXXXXX")
+          echo "KUBECONFIG=$config" >> "$GITHUB_ENV"
+          jq -n '{apiVersion:"v1",kind:"Config",
+            clusters:[{name:"lab04",cluster:{server:env.KUBE_SERVER,"certificate-authority-data":env.KUBE_CA_B64}}],
+            users:[{name:"deployer",user:{token:env.KUBE_TOKEN}}],
+            contexts:[{name:"lab04",context:{cluster:"lab04",user:"deployer",namespace:"lab04"}}],
+            "current-context":"lab04"}' > "$config"
+          kubectl --kubeconfig "$config" --request-timeout=10s -n "$NAMESPACE" get deployments
+      - uses: actions/download-artifact@v4
+        with:
+          name: lab04-images
+          path: ${{ runner.temp }}/images
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Publish the tested images
+        run: |
+          docker load -i "$RUNNER_TEMP/images/lab04-images.tar"
+          for service in gateway reservation-service payment-service loyalty-service; do
+            docker push "docker.io/$DOCKERHUB_USERNAME/rsoi-lab04-$service:$IMAGE_TAG"
+          done
+      - name: Deploy PostgreSQL and four services
+        run: bash scripts/deploy-lab04.sh deploy
+      - name: Verify the public Gateway
+        run: curl --fail --silent --show-error --max-time 5 --retry 20 --retry-all-errors --retry-delay 3 "${BASE_URL%/}/manage/health"
+      - name: Run v2 acceptance from autograding.json
+        run: node scripts/run-autograding.cjs
+      - name: Remove temporary kubeconfig
+        if: always() && env.KUBECONFIG != ''
+        run: rm -f -- "$KUBECONFIG"

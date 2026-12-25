@@ -1,0 +1,15 @@
+image: postgres:16
+existingSecret: postgres-bootstrap
+storage:
+  size: 5Gi
+  className: ''
+schema:
+  reservations: ''
+  payments: ''
+  loyalties: ''
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 512Mi

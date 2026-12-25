@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-bootstrap
+data:
+  bootstrap.sql: |-
+    {{- .Files.Get "files/bootstrap.sql" | nindent 4 }}
+  {{- range $database := list "reservations" "payments" "loyalties" }}
+  {{ $database }}.sql: |-
+    {{- required (printf "schema.%s is required" $database) (index $.Values.schema $database) | nindent 4 }}
+  {{- end }}

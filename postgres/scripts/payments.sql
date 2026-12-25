@@ -15,5 +15,9 @@ CREATE TABLE payment_cancellation
     payment_uid uuid PRIMARY KEY
 );
 
-GRANT ALL ON ALL TABLES IN SCHEMA public TO program;
-GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO program;
+\if :{?app_role}
+\else
+\set app_role program
+\endif
+GRANT ALL ON ALL TABLES IN SCHEMA public TO :"app_role";
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO :"app_role";

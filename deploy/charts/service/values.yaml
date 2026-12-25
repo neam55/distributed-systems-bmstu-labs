@@ -1,0 +1,18 @@
+replicaCount: 1
+port: 8080
+image:
+  repository: ''
+  tag: ''
+imagePullSecrets: []
+env: {}
+databaseSecret: ''
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 256Mi
+ingress:
+  enabled: false
+  className: nginx
+  host: ''

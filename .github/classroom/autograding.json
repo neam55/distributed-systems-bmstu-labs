@@ -1,24 +1,14 @@
 {
   "tests": [
     {
-      "name": "Run Postman",
+      "name": "Hotels Booking System v2 on Kubernetes",
       "setup": "",
-      "run": "newman run --folder success -e v2/postman/environment.json v2/postman/collection.json --delay-request 100",
+      "run": "bash scripts/test-script.sh v2 loyalty-service lab04",
       "input": "",
       "output": "",
       "comparison": "included",
       "timeout": 10,
       "points": 10
-    },
-    {
-      "name": "Cancellation and pagination regressions",
-      "setup": "",
-      "run": "node scripts/check-regressions.cjs",
-      "input": "",
-      "output": "",
-      "comparison": "included",
-      "timeout": 2,
-      "points": 0
     }
   ]
 }

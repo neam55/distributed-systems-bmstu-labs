@@ -20,6 +20,9 @@ htmlcov/
 .vscode/
 .DS_Store
 *.md
+!/README.md
+!docs/lab04/*.md
+*.kubeconfig
 
 # Local verification runtime
 .runtime/

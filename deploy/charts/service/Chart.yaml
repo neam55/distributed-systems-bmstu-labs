@@ -1,0 +1,5 @@
+apiVersion: v2
+name: service
+description: Deployment, Service, and optional Ingress for Hotels Booking System
+type: application
+version: 0.1.0
