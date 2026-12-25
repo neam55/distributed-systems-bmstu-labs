@@ -150,7 +150,6 @@ jobs:
           KUBECTL_VERSION: ${{ vars.LAB04_KUBECTL_VERSION }}
         run: |
           : "${KUBECTL_VERSION:?Set LAB04_KUBECTL_VERSION to match the cluster}"
-          : "${BASE_URL:?Set PUBLIC_BASE_URL to the external Gateway URL}"
       - uses: azure/setup-kubectl@v4
         with:
           version: ${{ vars.LAB04_KUBECTL_VERSION }}
@@ -169,7 +168,8 @@ jobs:
         env:
           KUBE_SERVER: ${{ secrets.KUBE_SERVER }}
           KUBE_CA_B64: ${{ secrets.KUBE_CA_B64 }}
-          KUBE_TOKEN: ${{ secrets.KUBE_TOKEN }}
+          KUBE_TOKEN: ${{ secrets.LAB04_BOOTSTRAP_TOKEN || secrets.KUBE_TOKEN }}
+          BOOTSTRAP: ${{ secrets.LAB04_BOOTSTRAP_TOKEN != '' }}
         run: |
           : "${KUBE_SERVER:?Set KUBE_SERVER in the lab04 environment}"
           : "${KUBE_CA_B64:?Set KUBE_CA_B64 in the lab04 environment}"
@@ -182,7 +182,29 @@ jobs:
             users:[{name:"deployer",user:{token:env.KUBE_TOKEN}}],
             contexts:[{name:"lab04",context:{cluster:"lab04",user:"deployer",namespace:"lab04"}}],
             "current-context":"lab04"}' > "$config"
-          kubectl --kubeconfig "$config" --request-timeout=10s -n "$NAMESPACE" get deployments
+          export KUBECONFIG="$config"
+          if [[ "$BOOTSTRAP" == true ]]; then
+            unset KUBE_TOKEN
+            kubectl get nodes
+            kubectl get sc
+            kubectl create namespace lab04 --dry-run=client -o yaml | kubectl apply -f -
+            pwsh -File scripts/bootstrap-lab04.ps1 -Context lab04
+            helm repo add traefik https://traefik.github.io/charts
+            helm pull traefik/traefik --version 43.4.0
+            echo '5a76c662e184b27149eb920fdefe45a1cc32f8bd564fbaa5b861f5112daa9233  traefik-43.4.0.tgz' | sha256sum -c
+            helm upgrade --install traefik ./traefik-43.4.0.tgz -n ingress --create-namespace --skip-crds -f deploy/values/traefik-yc.yaml
+            kubectl -n ingress rollout status deployment/traefik --timeout=240s
+            kubectl -n ingress wait svc/traefik --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' --timeout=240s || { kubectl -n ingress describe svc traefik; exit 1; }
+            ip=$(kubectl -n ingress get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+            echo "BASE_URL=http://$ip" | tee -a "$GITHUB_ENV"
+            export LIMITED=$(kubectl -n lab04 create token lab04-deployer --duration=1h)
+            : "${LIMITED:?}"
+            echo "::add-mask::$LIMITED"
+            jq '.users[0].user.token=env.LIMITED' "$config" > "$config.new"
+            mv "$config.new" "$config"
+            [[ $(kubectl auth can-i get secrets -n kube-system) == no ]]
+          fi
+          kubectl --request-timeout=10s -n "$NAMESPACE" get deployments
       - uses: actions/download-artifact@v4
         with:
           name: lab04-images
